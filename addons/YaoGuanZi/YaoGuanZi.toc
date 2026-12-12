@@ -1,0 +1,16 @@
+## Interface: 16001
+## Title: |cff00e4f4药罐子|r
+## Notes: 竖排消耗品自检、备货和使用。输入 /ygz 展开或收起。
+## Version: 1.2.3
+## SavedVariablesPerCharacter: YaoGuanZiDB
+## IconTexture: 134821
+## DefaultState: enabled
+## OptionalDeps: Auctionator
+## X-Data-Source: RaidPrep 1.60.1.6 (杨明洋 Models, 本地维护版)
+
+Catalog.lua
+Plan.lua
+Status.lua
+Panel.lua
+Picker.lua
+Main.lua
