@@ -111,6 +111,12 @@ C_AddOns = {
     end,
 }
 Enum = { WeaponSlot = { MainHand = 0, OffHand = 1 } }
+local mainWeapon, offWeapon = 12345, false
+function GetInventoryItemID(unit, slot)
+    assert(unit == "player" and slot == 16)
+    return mainWeapon
+end
+C_PaperDollInfo = { OffhandHasWeapon = function() return offWeapon end }
 C_Timer = { NewTicker = function(_, cb) tick = cb end, After = function(_, f) f() end }
 C_Item = {
     GetItemCount = function() return 0 end,
@@ -614,4 +620,63 @@ band.top = band.h + ns.body.h + ns.root.h + 4 / ns.root:GetScale()
 stock.all.script.OnClick(stock.all)
 checkRows(16)
 assert(parent.anchor == band and parent.point == "TOPLEFT")
-print("界面模拟通过，覆盖标题对齐、如何使用、先取后买、跨银行记录、单页自检、拖动、收放、估价与购物单。")
+-- 附魔只绑定已装备的武器。盾牌、非武器副手和空栏都不能触发副手动作。
+ns.ClosePicker()
+ns.plan = { ids = { 3824, 13444 }, goals = {} }
+ns.Rebuild()
+local oil = itemButton(3824)
+assert(oil.type1 == "item" and oil.item1 == "item:3824" and oil["target-slot1"] == 16)
+assert(not oil["shift-type1"] and not oil["shift-item1"] and not oil["shift-target-slot1"])
+assert(not oil.type2 and not oil["target-slot2"] and not oil.script.OnClick)
+oil.script.OnEnter(oil)
+local hint = table.concat(GameTooltip.lines)
+assert(hint:find("主手") and not hint:find("副手") and hint:find("右键"))
+oil.script.OnLeave(oil)
+oil.script.PostClick(oil, "RightButton")
+assert(parent:IsShown() and heading.text == "武器附魔")
+ns.ClosePicker()
+bags[3824] = 0
+send("BAG_UPDATE_DELAYED")
+assert(not oil.type1 and not oil["target-slot1"])
+bags[3824] = 1
+send("BAG_UPDATE_DELAYED")
+assert(oil.item1 == "item:3824" and oil["target-slot1"] == 16)
+offWeapon = true
+send("PLAYER_EQUIPMENT_CHANGED")
+assert(oil["shift-type1"] == "item" and oil["shift-item1"] == oil.item1 and oil["shift-target-slot1"] == 17)
+oil.script.OnEnter(oil)
+hint = table.concat(GameTooltip.lines)
+assert(hint:find("主手") and hint:find("Shift") and hint:find("副手"))
+oil.script.OnLeave(oil)
+mainWeapon, offWeapon = nil, false
+send("PLAYER_EQUIPMENT_CHANGED")
+assert(not oil.type1 and not oil.item1 and not oil["target-slot1"])
+assert(not oil["shift-type1"] and not oil["shift-item1"] and not oil["shift-target-slot1"])
+
+-- 同一按钮先后绑定变体、毒药和普通药水。战斗中禁止改写受保护属性。
+mainWeapon, offWeapon = 12345, true
+bags[287980], bags[8928], bags[6947] = 1, 1, 2
+ns.plan.ids = { 18262 }
+ns.Rebuild()
+assert(itemButton(18262) == oil and oil.item1 == "item:287980" and oil["shift-item1"] == oil.item1)
+ns.plan.ids = { 6947 }
+ns.Rebuild()
+assert(oil.item1 == "item:8928" and oil["shift-item1"] == oil.item1 and oil["target-slot1"] == 16)
+combat = true
+local setAttribute = methods.SetAttribute
+function methods:SetAttribute() error("战斗中改写了安全按钮") end
+bags[8928], offWeapon = 0, false
+send("BAG_UPDATE_DELAYED")
+send("PLAYER_EQUIPMENT_CHANGED")
+assert(oil.item1 == "item:8928" and oil["shift-target-slot1"] == 17)
+methods.SetAttribute, combat = setAttribute, false
+send("PLAYER_REGEN_ENABLED")
+assert(oil.item1 == "item:6947" and oil["target-slot1"] == 16 and not oil["shift-item1"])
+offWeapon = true
+send("PLAYER_EQUIPMENT_CHANGED")
+assert(oil["shift-target-slot1"] == 17)
+ns.plan.ids = { 13444 }
+ns.Rebuild()
+assert(itemButton(13444) == oil and oil.type1 == "item" and oil.item1 == "item:13444")
+assert(not oil["target-slot1"] and not oil["shift-type1"] and not oil["shift-item1"] and not oil["shift-target-slot1"])
+print("界面模拟通过，覆盖主副手附魔、战斗锁定、物品切换、标题对齐、如何使用、先取后买、跨银行记录、单页自检、拖动、收放、估价与购物单。")

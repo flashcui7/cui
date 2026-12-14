@@ -144,7 +144,19 @@ function ns.Tooltip(owner, id, st)
         local group = ns.FindGroup(st.id)
         local swap = ns.Record(st.id)[3] ~= 5 and group and group[2] ~= "all" and #group > 3
         local action = swap and "右键换用" or "右键编辑"
-        GameTooltip:AddLine("左键使用  ·  " .. action, 0.8, 0.85, 0.9)
+        if ns.Record(st.id)[3] == 2 then
+            if owner.offSlot then
+                action = "Shift+左键涂副手  ·  " .. action
+            end
+            if owner.mainSlot then
+                action = "左键涂主手  ·  " .. action
+            elseif not owner.offSlot and st.count > 0 then
+                action = "未装备武器  ·  " .. action
+            end
+        else
+            action = "左键使用  ·  " .. action
+        end
+        GameTooltip:AddLine(action, 0.8, 0.85, 0.9)
     end
     GameTooltip:Show()
 end
@@ -219,7 +231,6 @@ local function slot(parent)
     ns.MoveZone(b)
     b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     b:SetAttribute("useOnKeyDown", false)
-    b:SetAttribute("type1", "item")
     ns.BuildItemDisplay(b)
     b.cd = CreateFrame("Cooldown", nil, b, "CooldownFrameTemplate")
     b.cd:SetAllPoints(b.icon)
@@ -289,17 +300,47 @@ function ns.UpdateItemTimer(b, effect)
     end
 end
 
+-- 安全按钮使用物品后，仅在需要物品目标时才会选取 target-slot。
+-- 这里用角色装备栏位，不能用读取临时附魔时的 Enum.WeaponSlot (0/1)。
+local mainHand, offHand = INVSLOT_MAINHAND or 16, INVSLOT_OFFHAND or 17
+local function bindItem(b, st)
+    local enchant = ns.Record(st.actual)[3] == 2
+    local main, off
+    if enchant and st.count > 0 then
+        if GetInventoryItemID("player", mainHand) then main = mainHand end
+        if C_PaperDollInfo.OffhandHasWeapon() then off = offHand end
+    end
+    if b.bound == st.actual and b.mainSlot == main and b.offSlot == off then
+        return
+    end
+    -- 切方案时按钮会复用，普通物品必须清掉之前的装备目标和副手操作。
+    local item = "item:" .. st.actual
+    local primary = not enchant or main
+    b:SetAttribute("type1", primary and "item" or nil)
+    b:SetAttribute("item1", primary and item or nil)
+    b:SetAttribute("target-slot1", main)
+    b:SetAttribute("shift-type1", off and "item" or nil)
+    b:SetAttribute("shift-item1", off and item or nil)
+    b:SetAttribute("shift-target-slot1", off)
+    b.mainSlot, b.offSlot = main, off
+    if b.bound ~= st.actual then
+        b.bound = st.actual
+        b.icon:SetTexture(ns.ItemIcon(b.bound))
+    end
+    if GameTooltip:IsOwned(b) then
+        ns.Tooltip(b, b.bound, st)
+    end
+end
+
 function ns.Refresh()
     local missing, list = 0, {}
+    local locked = InCombatLockdown()
     for _, b in ipairs(buttons) do
         if b.id then
-            local id = ns.Carried(b.id)
-            if b.bound ~= id and not InCombatLockdown() then
-                b:SetAttribute("item1", "item:" .. id)
-                b.bound = id
-                b.icon:SetTexture(ns.ItemIcon(id))
+            local st = ns.Status(b.id, locked and b.bound or ns.Carried(b.id))
+            if not locked then
+                bindItem(b, st)
             end
-            local st = ns.Status(b.id, b.bound)
             list[#list + 1] = st
             b.status = st
             if st.needed > 0 then

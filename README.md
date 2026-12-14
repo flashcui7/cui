@@ -2,19 +2,20 @@
 
 《魔兽世界》无限服的消耗品助手。开团前检查哪些增益还有效，按职业和专精备货。开打后手动收起，只保留战斗用品和身上消耗品的估值。
 
-**[下载可直接安装的 ZIP](https://github.com/flashcui7/cui/releases/download/v1.2.3/ConsumablesAssistant-1.2.3.zip)** · [版本记录](https://github.com/flashcui7/cui/releases) · [反馈问题](https://github.com/flashcui7/cui/issues)
+**[最新版安装包](https://github.com/flashcui7/cui/releases/latest)** · [版本记录](https://github.com/flashcui7/cui/releases) · [反馈问题](https://github.com/flashcui7/cui/issues)
 
 适用 **WoW Forever 1.60.1**，界面为简体中文。插件在游戏内显示为 **药罐子**，指令为 `/ygz`。
 
 ## 安装
 
-1. 退出游戏，在 [v1.2.3 发布页](https://github.com/flashcui7/cui/releases/tag/v1.2.3) 下载附件 `ConsumablesAssistant-1.2.3.zip`。GitHub 自动生成的 Source code 压缩包包含整个源码仓库。
+1. 退出游戏，在[最新发布页](https://github.com/flashcui7/cui/releases/latest)下载附件 `ConsumablesAssistant-版本号.zip`。GitHub 自动生成的 Source code 压缩包包含整个源码仓库。
 2. 解压后把 `YaoGuanZi` 文件夹放进 `_forever_\Interface\AddOns\`。确认路径为 `_forever_\Interface\AddOns\YaoGuanZi\YaoGuanZi.toc`。
 3. 重新启动游戏，在插件列表勾选「药罐子」。进游戏后输入 `/ygz info` 核对版本。已安装同版本团员体验版的玩家可直接沿用原有方案和数量设置。
 
 ## 开团前
 
 - **选方案**　点左上角职业图标，再选专精。点分类名增减物品。悬停图标查看物品说明，左键使用。
+- **涂武器（1.2.4 起）**　左键点附魔栏的油、磨刀石或毒药，直接涂到当前主手或双手武器上。双持时按住 Shift 再点左键涂副手。每次点击只涂一把，换盾后副手操作停用。右键仍可换用或编辑。若游戏提示覆盖已有附魔，请自行确认。
 - **看效果**　主面板的数字代表背包数量，图标变灰表示没有库存。绿色倒计时代表已识别到增益。即使最后一瓶已经用掉，身上的效果也可以继续生效。
 - **查库存**　每个角色先打开一次个人银行，再点右上角背包进入「备货自检」。点目标数字，输入想随身携带的总数，回车确认。填 0 可暂停该项补货。首次同步前只算背包，离开银行后沿用最近的银行记录。
 - **先取后买**　「仅待补」同时显示待取和待买的物品。青色「取」表示可从个人银行取出，黄色「买」表示需要购买。取货和购买由玩家手动完成。

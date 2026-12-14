@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: |cff00e4f4药罐子|r
 ## Notes: 竖排消耗品自检、备货和使用。输入 /ygz 展开或收起。
-## Version: 1.2.3
+## Version: 1.2.4
 ## SavedVariablesPerCharacter: YaoGuanZiDB
 ## IconTexture: 134821
 ## DefaultState: enabled
