@@ -77,10 +77,10 @@ local function bankCount(id)
 end
 
 function ns.SyncBank()
-    if not ns.atBank then
+    if not ns.atBank or ns.transfer or (ns.BankAccess and not ns.BankAccess()) then
         return
     end
-    local counts = ns.db.bankCounts or {}
+    local counts = {}
     for id in pairs(ns.items) do
         counts[id] = bankCount(id)
     end
@@ -88,29 +88,35 @@ function ns.SyncBank()
         counts[id] = bankCount(id)
     end
     ns.db.bankCounts = counts
+    ns.db.bankTime = time and time()
 end
 
 local function stored(id)
     local counts = ns.db.bankCounts
-    if ns.atBank and counts and counts[id] == nil then
-        counts[id] = bankCount(id)
-    end
     return counts and counts[id]
 end
 
 -- 使用按钮、图标和角标始终指向同一个具体 ID。战斗锁定期间不换绑定。
-function ns.Carried(id)
+local function available(id)
+    return not ns.Eligible or ns.Eligible(id)
+end
+
+function ns.Carried(id, forUse)
+    if forUse and ns.levelKeys then
+        local spare = ns.SparePotion(id)
+        if spare then return spare end
+    end
     local choices = ns.variants[id]
     if choices then
         for i = #choices, 1, -1 do
             local other = choices[i]
-            if (id == 2892 or id == 6947) and ns.Bags(other) > 0 then
+            if (id == 2892 or id == 6947) and available(other) and ns.Bags(other) > 0 then
                 return other
             end
         end
         if ns.Bags(id) == 0 then
             for _, other in ipairs(choices) do
-                if ns.Bags(other) > 0 then
+                if available(other) and ns.Bags(other) > 0 then
                     return other
                 end
             end
@@ -132,35 +138,39 @@ end
 
 function ns.Status(id, actual)
     local count = ns.Bags(actual)
-    local total = count
+    local spare = actual ~= id and not ns.variants[id]
+    local total = spare and ns.Bags(id) or count
     local storage = stored(id)
     local active, unknown, monitor = lookup(actual)
     if ns.variants[id] then
         total = ns.Bags(id)
         active = active or lookup(id)
         for _, other in ipairs(ns.variants[id]) do
-            total = total + ns.Bags(other)
-            local otherBank = stored(other)
-            storage = storage and otherBank and storage + otherBank
-            active = active or lookup(other)
+            if available(other) then
+                total = total + ns.Bags(other)
+                local otherBank = stored(other)
+                storage = storage and otherBank and storage + otherBank
+                active = active or lookup(other)
+            end
         end
     end
     local goal = ns.Goal(id)
     -- 同类绑定变体只抵扣库存。备货、查价、购物都使用方案中的可交易物品。
     local canBuy = ns.CanBuy(id)
-    local deficit, take = 0, 0
-    if canBuy then
-        deficit, take = ns.Deficit(goal, total, storage, ns.db.bank ~= false)
-    end
+    local deficit, take = ns.Deficit(goal, total, storage, ns.db.bank ~= false)
     return {
         id = id,
         actual = actual,
+        spare = spare,
         count = count,
         total = total,
         bank = storage,
         goal = goal,
         canBuy = canBuy,
-        deficit = deficit,
+        deficit = canBuy and deficit or 0,
+        selfNeed = canBuy == false and deficit or 0,
+        unknownBind = canBuy == nil,
+        unsynced = ns.db.bank ~= false and storage == nil,
         take = take,
         needed = deficit + take,
         active = active,
@@ -254,7 +264,7 @@ function ns.CheckSharedItems()
     local now = GetTime()
     for id, previous in pairs(counts) do
         local count = ns.Bags(id)
-        if count < previous then
+        if count < previous and not ns.atBank and not ns.transfer and not ns.bankSettling then
             lost[id] = now
         end
         counts[id] = count

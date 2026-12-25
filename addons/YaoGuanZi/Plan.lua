@@ -30,11 +30,27 @@ local function insert(id, at)
     end
 end
 
-function ns.Remove(id)
+function ns.Remove(id, moving)
+    if ns.plan.pausedFlask == id then ns.plan.pausedFlask = nil end
     for i, value in ipairs(ns.plan.ids) do
         if value == id then
+            if not moving and ns.levelKeys then ns.LevelRemove(id) end
             table.remove(ns.plan.ids, i)
             return i
+        end
+    end
+end
+
+function ns.Pin(id)
+    if not ns.Selected(id) then return end
+    local cat = ns.Record(id)[3]
+    for index, other in ipairs(ns.plan.ids) do
+        if ns.Record(other)[3] == cat then
+            if other ~= id then
+                ns.Remove(id, true)
+                insert(id, index)
+            end
+            return
         end
     end
 end
@@ -48,6 +64,10 @@ local function option(group, id)
 end
 
 function ns.FindGroup(id)
+    if ns.levelKeys then
+        local group = ns.LevelGroup(id)
+        if group or ns.Record(id)[3] ~= 1 then return group end
+    end
     for _, g in ipairs(ns.profile) do
         if option(g, id) then
             return g
@@ -57,6 +77,8 @@ end
 
 -- 同一组中的多件组合要整体替换，且保留原位置。
 function ns.Choose(group, choice)
+    if group.levelKey then return ns.LevelChoice(choice[1]) end
+    if group[1] == "合剂" then ns.plan.pausedFlask = nil end
     local first
     for i = #ns.plan.ids, 1, -1 do
         local id = ns.plan.ids[i]
@@ -74,7 +96,7 @@ function ns.Choose(group, choice)
 end
 
 function ns.Add(id)
-    if ns.Selected(id) then
+    if ns.Selected(id) or (ns.Eligible and not ns.Eligible(id)) then
         return
     end
     -- 指定变体时只绑定输入的 ID，避免同时把它计入同一物品的合并栏。
@@ -85,6 +107,7 @@ function ns.Add(id)
             ns.Remove(other)
         end
     end
+    if ns.levelKeys and ns.LevelChoice(id) then return end
     local group = ns.FindGroup(id)
     if group and group[2] == "one" then
         return ns.Choose(group, option(group, id))
@@ -96,6 +119,7 @@ function ns.Add(id)
 end
 
 function ns.Select(class, spec)
+    if ns.transfer then ns.StopTransfer("已切换方案") end
     ns.class, ns.spec = class, spec
     ns.profile = ns.profiles[spec[3]]
     local db, key = ns.db, spec[1]
@@ -115,6 +139,7 @@ function ns.Select(class, spec)
         end
     end
     -- 旧版也只补一次。保留自选物品、已调整的备货量及主动清空的战斗栏。
+    ns.plan.goals = ns.plan.goals or {}
     if not ns.plan.battleExpanded then
         local at
         for i, id in ipairs(ns.plan.ids) do
@@ -138,13 +163,19 @@ function ns.Select(class, spec)
         end
         ns.plan.battleExpanded = true
     end
+    if ns.AdaptPlan then ns.AdaptPlan() end
 end
 
-function ns.Goal(id)
-    return ns.plan.goals[id] or ns.Record(id)[4]
+function ns.Goal(id, plan)
+    plan = plan or ns.plan
+    local explicit = plan.goals and plan.goals[id]
+    if explicit ~= nil then return explicit end
+    if ns.CanBuy(id) == false then return 0 end
+    return ns.Record(id)[4]
 end
 
 function ns.SetGoal(id, count)
+    if ns.transfer and count ~= ns.Goal(id) then ns.StopTransfer("目标已变更") end
     ns.plan.goals[id] = math.max(0, math.min(9999, math.floor(count)))
 end
 
@@ -157,7 +188,28 @@ function ns.CanBuy(id)
         return not ns.noAuction[id]
     end
     local bind = select(14, C_Item.GetItemInfo(id))
+    if bind == nil then return nil end
     return bind == 0 or bind == 2 or bind == 3
+end
+
+-- 左键、右键和估价严格使用同一份待买明细。未同步时仅允许查看估算。
+function ns.Purchases()
+    local rows, pending, blocked = {}, false
+    for _, st in ipairs(ns.list) do
+        if st.needed > 0 then
+            pending = true
+            if st.unknownBind then
+                blocked = "物品资料待确认，请稍后再试"
+            elseif st.unsynced and st.canBuy then
+                blocked = "银行未同步，请先打开银行或切换为仅算背包"
+            end
+        end
+        if st.canBuy and st.deficit > 0 then rows[#rows + 1] = st end
+    end
+    if #rows == 0 and not blocked then
+        blocked = pending and "无需购买，仍有待补，请查看银行或自备物品" or "已备齐，未生成购物单"
+    end
+    return rows, blocked
 end
 
 local function unchanged(api, manager, saved)
@@ -194,24 +246,15 @@ function ns.CreateShoppingList()
     if not name then
         return "Auctionator 未就绪，右键可复制待买清单"
     end
-    local terms, hasWithdrawal = {}, false
-    for _, st in ipairs(ns.list) do
-        if st.take > 0 then
-            hasWithdrawal = true
-        end
-        if st.canBuy and st.deficit > 0 then
-            terms[#terms + 1] = api.ConvertToSearchString(addon, {
-                searchString = ns.Record(st.id)[1],
-                isExact = true,
-                quantity = st.deficit,
-            })
-        end
-    end
-    if #terms == 0 then
-        if hasWithdrawal then
-            return "缺少的物品都可从银行取出，无需购买。"
-        end
-        return "已备齐，未生成购物单"
+    local rows, blocked = ns.Purchases()
+    if blocked then return blocked end
+    local terms = {}
+    for _, st in ipairs(rows) do
+        terms[#terms + 1] = api.ConvertToSearchString(addon, {
+            searchString = ns.Record(st.id)[1],
+            isExact = true,
+            quantity = st.deficit,
+        })
     end
     api.CreateShoppingList(addon, name, terms)
     ns.plan.shopping = { name = name, terms = terms }

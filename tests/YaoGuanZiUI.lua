@@ -50,6 +50,8 @@ function methods:SetPoint(point, parent, relative, x, y)
     end
 end
 function methods:SetTexture(id) self.texture = id end
+function methods:LockHighlight() self.highlight = true end
+function methods:UnlockHighlight() self.highlight = false end
 function methods:SetAllPoints() self.all = true end
 function methods:SetColorTexture(...) self.color = { ... } end
 function methods:SetDesaturated(desaturated) self.desaturated = desaturated end
@@ -61,6 +63,8 @@ function methods:SetScale(n) self.scale = n end
 function methods:GetScale() return self.scale or 1 end
 function methods:GetEffectiveScale() return self:GetScale() * 768 / UIParent:GetHeight() end
 function methods:GetFrameLevel() return 0 end
+function methods:GetFrameStrata() return self.strata end
+function methods:SetFrameStrata(strata) self.strata = strata end
 function methods:Show() self.visible = true end
 function methods:Hide() self.visible = false end
 function methods:SetShown(v) self.visible = v end
@@ -74,7 +78,11 @@ end
 function methods:SetOwner(f, mode) self.owner, self.lines, self.mode = f, {}, mode end
 function methods:IsOwned(f) return self.owner == f end
 function methods:AddLine(s) self.lines[#self.lines + 1] = s end
-function methods:CreateTexture() return CreateFrame("Texture", nil, self) end
+function methods:CreateTexture(_, layer)
+    local t = CreateFrame("Texture", nil, self)
+    t.layer = layer
+    return t
+end
 function methods:CreateFontString() return CreateFrame("Label", nil, self) end
 function methods:SetFocus()
     self.focus = true
@@ -155,7 +163,7 @@ YaoGuanZiDB = {
     } },
     last = {}, custom = {}, zoom = 1.5, selected = "ret",
 }
-for _, file in ipairs({ "Catalog", "Plan", "Status", "Panel", "Picker", "Main" }) do
+for _, file in ipairs({ "Catalog", "Plan", "Levels", "Status", "Transfer", "Panel", "Picker", "Main" }) do
     assert(loadfile("addons/YaoGuanZi/" .. file .. ".lua"))("YaoGuanZi", ns)
 end
 local events = frames[#frames]
@@ -229,11 +237,14 @@ stock.all.script.OnClick(stock.all)
 checkRows()
 assert(matching(function(f) return f.id == 9421 and f.remove end):IsShown())
 assert(matching(function(f) return f.id == 12662 and f.remove end):IsShown())
+local bank = matching(function(f) return f.text == "银行未同步" end).parent
+assert(select(2, ns.Purchases()):find("未同步"))
+bank.script.OnClick(bank)
 shop.script.OnClick(shop, "RightButton")
 local copy = matching(function(f) return f.kind == "EditBox" and f.focus end)
 assert(copy.text:find("黑暗符文") and not copy.text:find("恶魔符文") and not copy.text:find("治疗石"))
 copy:ClearFocus()
-local bank = matching(function(f) return f.text == "银行未同步" end).parent
+bank.script.OnClick(bank)
 local function send(event) events.script.OnEvent(events, event) end
 assert(ns.db.bank and not ns.db.bankCounts)
 send("BANKFRAME_OPENED")
@@ -604,10 +615,24 @@ copy:ClearFocus()
 storage[18641] = 2
 send("PLAYERBANKSLOTS_CHANGED")
 assert(stockRow(18641).take.text == "取 2" and stockRow(18641).need.text == "买 3")
+assert(stockRow(18641).action.h == stockRow(18641).take.h and stockRow(18641).action.h < ns.cell)
 assert(stock.amount.text == ns.Coins(1010202 + 3 * 2965) and summary.text == "12")
 checkRows(12)
+do
+    local ready = ns.BankReady
+    ns.BankReady = function() return true end
+    ns.bankMessage = "非本职业，再点确认"
+    ns.RefreshPicker()
+    assert(stock.message:IsShown() and stock.withdraw:IsShown() and stock.deposit:IsShown())
+    assert(stock.message.x + stock.message.w <= stock.withdraw.x)
+    local target = stockRow(18641).action
+    target.script.OnEnter(target)
+    assert(GameTooltip:IsShown() and GameTooltip.text=="致密炸弹")
+    ns.BankReady, ns.bankMessage = ready, nil
+end
 bags[18641], storage[18641] = 2, 0
 send("BAG_UPDATE_DELAYED")
+assert(not GameTooltip:IsShown(), "已取出后不能继续显示点击取一笔")
 send("BANKFRAME_CLOSED")
 assert(stockRow(18641).take.text == "" and stockRow(18641).need.text == "买 3")
 assert(stockRow(10646).take.text == "取 5" and bank.text.text == "含银行记录")
@@ -679,4 +704,210 @@ ns.plan.ids = { 13444 }
 ns.Rebuild()
 assert(itemButton(13444) == oil and oil.type1 == "item" and oil.item1 == "item:13444")
 assert(not oil["target-slot1"] and not oil["shift-type1"] and not oil["shift-item1"] and not oil["shift-target-slot1"])
+-- 实机 30 级增强萨满。背包里三种已备足的药剂不应出现在仅待补里。
+local level = 30
+function UnitLevel() return level end
+function GetMaxPlayerLevel() return 60 end
+function UnitClass() return "萨满祭司", "SHAMAN" end
+ns.db.selected, ns.db.plans, ns.db.bankCounts = nil, {}, nil
+bags,storage = {[8949]=6,[3391]=6,[250340]=6},{}
+ns.LoadSelection("SHAMAN",2)
+ns.Rebuild()
+assert(#ns.list==10 and summary.text=="7" and itemButton(8949).item1=="item:8949")
+do
+    ns.OpenCatalog(5)
+    local input = matching(function(f) return f.kind=="EditBox" and f.script.OnReceiveDrag end)
+    input:SetText("10646")
+    input.script.OnEnterPressed(input)
+    local warning = matching(function(f) return f.text=="需要工程学 205" end)
+    input:SetText("13444")
+    input.script.OnTextChanged(input)
+    assert(warning.text=="")
+    input.script.OnEnterPressed(input)
+    assert(warning.text=="需要 49 级" and not ns.Selected(13444) and not ns.Selected(10646))
+    ns.ClosePicker()
+end
+ns.OpenStock()
+stock.all.script.OnClick(stock.all)
+checkRows(10)
+assert(stock.profile.text:find("增强") and stock.profile.text:find("30级"))
+assert(stockRow(8949).count.text=="6" and stockRow(8949).need.text=="")
+filter.script.OnClick(filter)
+checkRows(7)
+assert(stockRow(3827).need.text=="买 5" and select(2,ns.Purchases()):find("未同步"))
+bags[2455], bags[3385], bags[6149] = 6, 3, 4
+send("BAG_UPDATE_DELAYED")
+assert(itemButton(3827).item1 == "item:3385" and stockRow(3827).need.text == "买 5")
+bags[2455], bags[3385], bags[6149] = nil, nil, nil
+send("BAG_UPDATE_DELAYED")
+assert(itemButton(3827).item1 == "item:3827")
+ns.SetGoal(3827,9)
+level=31
+send("PLAYER_LEVEL_UP")
+assert(stockRow(6149).need.text=="买 9" and stock.profile.text:find("31级"))
+ns.ClosePicker()
+ns.Add(12662)
+ns.Rebuild()
+ns.OpenStock()
+stock.all.script.OnClick(stock.all)
+assert(stock.manage:IsShown())
+stock.manage.script.OnClick(stock.manage)
+assert(stockRow(12662).goal.text=="0")
+ns.SetGoal(12662,3)
+ns.Refresh()
+assert(stockRow(12662).need.text=="缺 3" and summary.text=="8")
+ns.ClosePicker()
+local folded=ns.db.folded
+-- 主标题不增高。设置单击直达，名称和每个选项都能悬停，不改变开关。
+do
+    local gear = matching(function(f) return f.parent == band and f.kind == "Button" and f ~= aboutButton end)
+    local version = matching(function(f) return f.text == "v1.2.99" end)
+    assert(gear.drag == "LeftButton" and gear.h == band.h and gear.w >= 18)
+    assert(gear.x >= version.x + version.w and gear.x + gear.w <= aboutButton.x)
+    assert(version.w >= #("v1.4.0-local") * 6)
+    -- 常态和悬停只绘制同一枚透明齿轮，不给整个点击区填色。
+    for _, layer in ipairs({"ARTWORK", "HIGHLIGHT"}) do
+        local icon = matching(function(f) return f.parent == gear and f.layer == layer end)
+        assert(icon.texture == "Interface\\AddOns\\YaoGuanZi\\Gear.tga" and not icon.color)
+        assert(icon.w == 10 and icon.h == 10)
+        assert(icon.x * 2 + icon.w == gear.w and icon.y * 2 + icon.h == gear.h)
+    end
+    local function hover(f, needle)
+        f.script.OnEnter(f)
+        assert(GameTooltip:IsShown() and GameTooltip:IsOwned(f))
+        assert((GameTooltip.text .. table.concat(GameTooltip.lines)):find(needle,1,true),needle)
+        f.script.OnLeave(f)
+        assert(not GameTooltip:IsShown())
+    end
+    hover(gear, "显示设置")
+    gear.script.OnClick(gear)
+    assert(ns.configOpen and parent:IsShown() and gear.highlight and heading.text == "显示设置")
+    local bankLabel=matching(function(f) return f.text=="银行临时显示" end).parent
+    local auctionLabel=matching(function(f) return f.text=="拍卖行临时显示" end).parent
+    local config=bankLabel.parent
+    local function option(y, text)
+        return matching(function(f) return f.parent==config and f.kind=="Button" and f.y==y
+            and f.text and f.text.text==text end)
+    end
+    hover(bankLabel, "常显")
+    hover(auctionLabel, "常显")
+    local originalBank=ns.db.bank
+    for _, name in ipairs({"开","关"}) do
+        hover(option(138,name), "库存统计")
+        hover(option(170,name), "购物单")
+    end
+    assert(not ns.db.showBank and not ns.db.showAuction and ns.db.bank==originalBank)
+    hover(option(42,"仅团本"),"团队副本")
+    hover(option(74,"仅满级"),"跟随账号")
+    hover(option(106,"跟随账号"),"当前角色")
+    hover(option(202,"+"),"5%")
+    gear.script.OnClick(gear)
+    assert(not ns.configOpen and not parent:IsShown() and not gear.highlight)
+    clickAbout()
+    gear.script.OnClick(gear)
+    assert(ns.configOpen and not about:IsShown())
+    ns.db.scene = "manual"
+    hover(auctionLabel, "手动")
+    local on=option(170,"开")
+    on.script.OnClick(on)
+    assert(ns.db.showAuction and not ns.root:IsShown())
+    send("AUCTION_HOUSE_SHOW")
+    assert(ns.root:IsShown() and ns.db.folded==folded)
+    send("AUCTION_HOUSE_CLOSED")
+    assert(not ns.root:IsShown() and ns.db.folded==folded)
+    ns.db.scene,ns.db.showAuction,ns.db.maxOnly = "always",nil,true
+    hover(bankLabel, "仅满级")
+    ns.db.maxOnly = nil
+    ns.Visibility()
+    ns.ClosePicker()
+    assert(not gear.highlight)
+    combat = true
+    gear.script.OnClick(gear)
+    assert(not ns.configOpen and not parent:IsShown())
+    combat = false
+end
+SlashCmdList.YAOGUANZI("hide")
+assert(not ns.root:IsShown())
+SlashCmdList.YAOGUANZI("config")
+assert(ns.configOpen and parent:IsShown() and not ns.root:IsShown())
+ns.ClosePicker()
+SlashCmdList.YAOGUANZI("")
+assert(ns.root:IsShown() and ns.db.folded==folded)
+ns.db.scene,ns.db.showBank,ns.forceShow="manual",true,nil
+ns.Visibility()
+assert(not ns.root:IsShown())
+send("BANKFRAME_OPENED")
+assert(ns.root:IsShown() and ns.root:GetFrameStrata()=="DIALOG")
+send("BANKFRAME_CLOSED")
+assert(not ns.root:IsShown() and ns.root:GetFrameStrata()=="MEDIUM")
+ns.db.scene,ns.account.maxOnly="always",true
+ns.Visibility()
+assert(not ns.root:IsShown())
+ns.db.maxOnly=false
+ns.Visibility()
+assert(ns.root:IsShown())
+-- 10 级战士实测背包只有初级红药。按钮按实物，备货和换用列表仍按各自 ID。
+level, bags, storage = 10, { [118] = 3, [929] = 2 }, {}
+function UnitClass() return "战士", "WARRIOR" end
+ns.db.selected, ns.db.plans, ns.db.bankCounts = nil, {}, { [858] = 1 }
+ns.db.bank = true
+ns.LoadSelection("WARRIOR", 1)
+ns.Rebuild()
+local potion = itemButton(858)
+assert(#ns.list == 8 and itemButton(5631).item1 == "item:5631")
+assert(potion.item1 == "item:118" and potion.icon.texture == 118 and potion.count.text == "3")
+assert(potion.status.total == 0 and potion.status.take == 1 and potion.status.deficit == 4)
+ns.OpenStock()
+assert(stockRow(858).count.text == "0" and stockRow(858).icon.texture == 858)
+assert(stockRow(858).need.text == "买 4" and stockRow(858).take.text == "取 1")
+ns.ClosePicker()
+potion.script.OnEnter(potion)
+assert(table.concat(GameTooltip.lines):find("次级治疗药水"))
+potion.script.OnLeave(potion)
+potion.script.PostClick(potion, "RightButton")
+assert(matching(function(f) return f.first==858 and f:IsShown() end).name.text=="次级治疗药水")
+assert(matching(function(f) return f.first==118 and f:IsShown() end).name.text=="初级治疗药水")
+ns.ClosePicker()
+combat = true
+function methods:SetAttribute() error("战斗中切换药水") end
+bags[858], bags[118] = 1, 0
+send("BAG_UPDATE_DELAYED")
+assert(potion.item1 == "item:118" and potion.count.text == "0" and potion.status.total == 1)
+methods.SetAttribute, combat = setAttribute, false
+send("PLAYER_REGEN_ENABLED")
+assert(potion.item1 == "item:858" and potion.icon.texture == 858 and potion.count.text == "1")
+ns.Add(118)
+ns.Rebuild()
+assert(itemButton(118).item1 == "item:118" and not ns.Selected(858))
+ns.Add(858)
+bags[858], bags[118] = 0, 3
+ns.Rebuild()
+assert(itemButton(858).item1 == "item:858" and itemButton(858).count.text == "0")
+-- 已登录过旧测试版的 6 级潜行者，重载补齐磨刀石和蓟叶茶，不重置已有目标。
+level, bags = 6, {}
+function UnitClass() return "潜行者", "ROGUE" end
+ns.db.selected = nil
+ns.db.plans.assassination = {
+    ids = {6947, 7676, 18262}, goals = {}, battleExpanded = true,
+    leveling = {
+        ids = {2457,2454,5997,3382,2680,858}, goals = {[858]=9}, off = {},
+        auto = {agi=2457, str=2454, armor=5997, health=3382, agilityFood=2680, red=858},
+    },
+}
+ns.LoadSelection("ROGUE", 1)
+ns.Rebuild()
+assert(#ns.list == 8 and ns.Goal(858) == 9 and itemButton(7676).item1 == "item:7676")
+assert(itemButton(2863).icon.texture == 2863 and not ns.Selected(6947))
+ns.OpenStock()
+assert(stock.profile.text:find("潜行者") and stock.profile.text:find("6级"))
+assert(stockRow(2863).need.text == "买 1" and stockRow(7676).need.text == "买 3")
+ns.ClosePicker()
+ns.OpenCatalog(5)
+assert(matching(function(f) return f.id==7676 and f.mark and f:IsShown() end).mark:IsShown())
+for _, f in ipairs(frames) do
+    if f.mark and f.id and f:IsShown() then
+        assert(f.id~=2455 and f.id~=20520 and f.id~=6265 and f.id~=17029 and f.id~=10646)
+    end
+end
+ns.ClosePicker()
 print("界面模拟通过，覆盖主副手附魔、战斗锁定、物品切换、标题对齐、如何使用、先取后买、跨银行记录、单页自检、拖动、收放、估价与购物单。")

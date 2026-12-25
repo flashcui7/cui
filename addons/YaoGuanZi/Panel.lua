@@ -1,4 +1,4 @@
-local _, ns = ...
+local addonName, ns = ...
 local floor, min, max = math.floor, math.min, math.max
 local root, body, header, toggle, summary, arrow, grip, zoomText, priceBar
 local waitingOwner, waitingID
@@ -32,9 +32,19 @@ function ns.Place(widget, x, y, w, h)
     return widget
 end
 
+local backgrounds = {}
+
+function ns.ApplyBackground()
+    for _, t in ipairs(backgrounds) do
+        local opacity = t.side and not ns.stockOpen and 97 or ns.db.opacity or 97
+        t:SetColorTexture(dim[1], dim[2], dim[3], opacity / 100)
+    end
+end
+
 function ns.Box(parent, x, y, w, h, color, layer)
     local t = parent:CreateTexture(nil, layer or "BACKGROUND")
     t:SetColorTexture(unpack(color))
+    if color == dim then backgrounds[#backgrounds + 1] = t end
     return ns.Place(t, x, y, w, h)
 end
 
@@ -127,22 +137,28 @@ function ns.Tooltip(owner, id, st)
     if st then
         local color = st.active and teal or (st.count == 0 and red or gold)
         local state = statusNames[st.state] .. "  " .. ns.TimeLeft(st.active)
-        if st.canBuy then
+        if st.spare then GameTooltip:AddLine("备货按" .. ns.Record(st.id)[1] .. "计算", unpack(teal)) end
+        if st.goal > 0 then
             GameTooltip:AddDoubleLine(state, "备货 " .. st.total .. " / " .. st.goal, color[1], color[2], color[3], 1, 1, 1)
             if st.take > 0 then
                 GameTooltip:AddLine("从银行取 " .. st.take, unpack(teal))
             end
-            if st.deficit > 0 then
+            if st.unknownBind then
+                GameTooltip:AddLine("物品资料待确认", unpack(grey))
+            elseif st.selfNeed > 0 then
+                GameTooltip:AddLine("需自备 " .. st.selfNeed, unpack(gold))
+            elseif st.deficit > 0 then
                 GameTooltip:AddLine("需购买 " .. st.deficit, unpack(gold))
             end
+            if st.unsynced and st.needed > 0 then GameTooltip:AddLine("银行未同步", unpack(grey)) end
         else
             GameTooltip:AddLine(state, unpack(color))
         end
-        if st.total ~= st.count then
+        if not st.spare and st.total ~= st.count then
             GameTooltip:AddLine("同类合计 " .. st.total, 0.8, 0.85, 0.9)
         end
         local group = ns.FindGroup(st.id)
-        local swap = ns.Record(st.id)[3] ~= 5 and group and group[2] ~= "all" and #group > 3
+        local swap = group and (group.levelKey or ns.Record(st.id)[3] ~= 5) and group[2] ~= "all" and #group > 3
         local action = swap and "右键换用" or "右键编辑"
         if ns.Record(st.id)[3] == 2 then
             if owner.offSlot then
@@ -157,6 +173,7 @@ function ns.Tooltip(owner, id, st)
             action = "左键使用  ·  " .. action
         end
         GameTooltip:AddLine(action, 0.8, 0.85, 0.9)
+        GameTooltip:AddLine("Shift+右键置顶到同类首位", unpack(grey))
     end
     GameTooltip:Show()
 end
@@ -271,7 +288,12 @@ local function slot(parent)
     b:HookScript("PostClick", function(self, mouse)
         if mouse == "RightButton" and ns.Editable() then
             ns.Leave()
-            ns.OpenChoices(self.id)
+            if IsShiftKeyDown and IsShiftKeyDown() then
+                ns.Pin(self.id)
+                ns.Rebuild(true)
+            else
+                ns.OpenChoices(self.id)
+            end
         end
     end)
     buttons[#buttons + 1] = b
@@ -337,7 +359,7 @@ function ns.Refresh()
     local locked = InCombatLockdown()
     for _, b in ipairs(buttons) do
         if b.id then
-            local st = ns.Status(b.id, locked and b.bound or ns.Carried(b.id))
+            local st = ns.Status(b.id, locked and b.bound or ns.Carried(b.id, true))
             if not locked then
                 bindItem(b, st)
             end
@@ -528,6 +550,7 @@ local function scaleHandle()
 end
 
 local function foldVisual(folded)
+    ns.KeepVisible()
     ns.db.folded = folded
     arrow[1]:SetShown(folded)
     arrow[2]:SetShown(not folded)
@@ -540,7 +563,11 @@ function ns.Toggle()
         print("|cff00e4f4药罐子|r 战斗中请点面板右侧箭头收放。")
         return
     end
-    local collapse = body:IsShown()
+    local collapse = root:IsShown() and body:IsShown()
+    if not root:IsShown() then
+        ns.db.userHidden, ns.forceShow = nil, true
+        root:Show()
+    end
     body:SetShown(not collapse)
     foldVisual(collapse)
 end
@@ -582,8 +609,27 @@ local function makeTitleBar()
     ns.Box(band, 0, 0, panelWidth, titleHeight, dim):SetAllPoints()
     ns.Box(band, inset, titleHeight - 1, gridWidth, 1, line, "ARTWORK")
     ns.Label(band, inset, 0, 38, titleHeight, "药罐子", titleSize, white, "LEFT", true)
-    local linkWidth = 56
-    ns.Label(band, inset + 40, 0, panelWidth - linkWidth - inset - 40, titleHeight, "v" .. ns.version, 10, grey, "LEFT", true)
+    local linkWidth, gearWidth = 52, 20
+    local gearX = panelWidth - linkWidth - gearWidth
+    ns.Label(band, inset + 40, 0, gearX - inset - 40, titleHeight, "v" .. ns.version, 10, grey, "LEFT", true)
+    local gear = ns.Place(CreateFrame("Button", nil, band), gearX, 0, gearWidth, titleHeight)
+    gear:SetScript("OnClick", function()
+        if ns.Editable() then
+            ns.Leave()
+            ns.OpenConfig()
+        end
+    end)
+    -- 图形与旁边的文字同高。悬停和选中时只让齿轮变亮，点击范围仍为整格。
+    local size = 10
+    for _, layer in ipairs({ "ARTWORK", "HIGHLIGHT" }) do
+        local icon = gear:CreateTexture(nil, layer)
+        ns.Place(icon, (gearWidth - size) / 2, (titleHeight - size) / 2, size, size)
+        icon:SetTexture("Interface\\AddOns\\" .. addonName .. "\\Gear.tga")
+        if layer == "ARTWORK" then icon:SetVertexColor(unpack(teal)) end
+    end
+    ns.Hint(gear, "显示设置")
+    ns.MoveZone(gear)
+    ns.settingsButton = gear
     local about = ns.Button(band, panelWidth - linkWidth, 0, linkWidth, titleHeight, ns.OpenAbout)
     ns.Label(about, 0, 0, linkWidth - inset, titleHeight, "如何使用", 10, teal, "RIGHT", true)
     ns.MoveZone(about)
@@ -617,7 +663,7 @@ local function makeHeader()
     bag.icon = ns.Icon(bag, 0, 0, 25)
     bag.icon:SetTexture(C_Item.GetItemIconByID(3914) or 133629)
     summary = ns.Label(bag, -5, 12, 30, 13, "", 11, gold, "RIGHT", true)
-    ns.Hint(bag, "备货自检")
+    ns.Hint(bag, "备货自检", "点击调整目标，按需取货或生成购物单")
 end
 
 local function refreshHeader()
@@ -696,12 +742,14 @@ function ns.Rebuild(keepStock)
     if InCombatLockdown() then
         return
     end
+    if ns.transfer then ns.StopTransfer("清单已变更") end
     ns.ClosePicker(keepStock)
     refreshHeader()
     local groups = { {}, {}, {}, {}, {} }
     for _, id in ipairs(ns.plan.ids) do
         local data = ns.Record(id)
-        if data then
+        if data and id ~= ns.plan.pausedFlask and ns.Eligible(id) then
+            ns.LoadUseEffect(id)
             local g = groups[data[3]]
             g[#g + 1] = id
         end
@@ -726,10 +774,14 @@ function ns.Rebuild(keepStock)
 
     -- 各类自上向下排。每类至少一列，余下的列依次分给当前最长的一组。
     local widths = { 1, 1, 1, 1 }
-    for _ = 5, columns do
+    local hideFlask = ns.levelKeys and #groups[1] == 0 and not ns.plan.pausedFlask
+        and not ns.Eligible(13510)
+    heads[1]:SetShown(not hideFlask)
+    if hideFlask then widths[1] = 0 end
+    for _ = hideFlask and 4 or 5, columns do
         local longest = 3
         for cat = 1, 4 do
-            if #groups[cat] / widths[cat] > #groups[longest] / widths[longest] then
+            if widths[cat] > 0 and #groups[cat] / widths[cat] > #groups[longest] / widths[longest] then
                 longest = cat
             end
         end
@@ -738,7 +790,7 @@ function ns.Rebuild(keepStock)
     local x, rows = 0, 0
     for cat = 1, 4 do
         local width = widths[cat]
-        ns.Place(heads[cat], x + inset, 26 + inset, width * cell, 18)
+        if width > 0 then ns.Place(heads[cat], x + inset, 26 + inset, width * cell, 18) end
         local index = 1
         for col = 1, width do
             local n = math.ceil((#groups[cat] - index + 1) / (width - col + 1))

@@ -1,6 +1,51 @@
 local addon, ns = ...
 local events = CreateFrame("Frame")
-local pending, rescan, started, bankDirty
+local pending, rescan, started, bankDirty, layoutDirty, requirementsDirty
+
+local function visible()
+    local db = ns.db
+    if db.userHidden then return false end
+    if ns.forceShow then return true end
+    local maxOnly = db.maxOnly
+    if maxOnly == nil then maxOnly = ns.account.maxOnly end
+    if maxOnly then
+        local level = UnitLevel and UnitLevel("player")
+        local ok, cap = pcall(GetMaxPlayerLevel)
+        if not ok or not level or level < 1 or not cap or cap < 1 then return ns.root:IsShown() end
+        if level < cap then return false end
+    end
+    if db.showBank and ns.atBank or db.showAuction and ns.atAuction then return true end
+    if db.scene == "manual" then return false end
+    if db.scene == "raid" then
+        local inside, kind = IsInInstance()
+        return inside and kind == "raid"
+    end
+    return true
+end
+
+-- 可见性只影响整个窗口，绝不替玩家切换收放。设置页不依附根窗口。
+function ns.Visibility()
+    if InCombatLockdown() then return end
+    -- 银行整合背包可能盖住自检入口。只在柜台前抬高主面板，不改玩家的锚点。
+    local strata = ns.atBank and "DIALOG" or "MEDIUM"
+    if ns.root:GetFrameStrata() ~= strata then ns.root:SetFrameStrata(strata) end
+    local want = visible()
+    if want ~= ns.root:IsShown() then
+        if not want then
+            ns.StopMove()
+            if not ns.configOpen then ns.ClosePicker() end
+        end
+        ns.root:SetShown(want)
+    end
+    if ns.configOpen then ns.PositionStock() end
+end
+
+function ns.KeepVisible()
+    if not ns.db.userHidden and (ns.atBank or ns.atAuction) and
+        (ns.db.scene == "manual" or ns.db.scene == "raid") then
+        ns.forceShow = true
+    end
+end
 
 local function currentTree()
     local best, points = nil, 0
@@ -47,6 +92,12 @@ end
 
 local function flush()
     pending = false
+    if requirementsDirty and not InCombatLockdown() then
+        requirementsDirty = nil
+        ns.Select(ns.class, ns.spec)
+        ns.Rebuild(true)
+        ns.Visibility()
+    end
     if bankDirty then
         ns.SyncBank()
         bankDirty = false
@@ -62,7 +113,13 @@ local function slash(msg)
     if not started then
         return
     end
-    if msg == "reset" then
+    msg = msg:lower():match("^%s*(.-)%s*$")
+    if msg == "hide" then
+        ns.db.userHidden, ns.forceShow = true, nil
+        ns.Visibility()
+    elseif msg == "config" then
+        if ns.Editable() then ns.OpenConfig() end
+    elseif msg == "reset" then
         if ns.Editable() then
             ns.db.x, ns.db.y, ns.db.zoom = nil, nil, 1
             ns.Position()
@@ -70,7 +127,9 @@ local function slash(msg)
     elseif msg == "info" then
         local version, build, _, interface = GetBuildInfo()
         local state = ns.db.folded and "收起" or "展开"
-        print("|cff00e4f4药罐子 " .. ns.version .. "|r", version, build, interface, ns.class[2], ns.spec[2], state, #ns.list)
+        if not ns.root:IsShown() then state = "隐藏" end
+        print("|cff00e4f4药罐子 " .. ns.version .. " 主线|r", version, build, interface,
+            ns.class[2], ns.spec[2], ns.level or "?", state, #ns.list)
     elseif tonumber(msg) then
         ns.Zoom(tonumber(msg) / 100)
     else
@@ -93,6 +152,8 @@ local function start()
     ns.BuildPanel()
     ns.BuildPicker()
     ns.Rebuild()
+    ns.ApplyBackground()
+    ns.Visibility()
     started = true
     local api = Auctionator and Auctionator.API and Auctionator.API.v1
     if api and api.RegisterForDBUpdate then
@@ -113,6 +174,12 @@ events:SetScript("OnEvent", function(self, event, arg, success)
         ns.version = C_AddOns.GetAddOnMetadata(addon, "Version") or "?"
         YaoGuanZiDB = YaoGuanZiDB or { plans = {}, last = {}, custom = {}, zoom = 1 }
         ns.db = YaoGuanZiDB
+        YaoGuanZiSettings = YaoGuanZiSettings or {}
+        ns.account = YaoGuanZiSettings
+        ns.db.plans = ns.db.plans or {}
+        ns.db.last = ns.db.last or {}
+        ns.db.custom = ns.db.custom or {}
+        ns.db.zoom = ns.db.zoom or 1
         if ns.db.bank == nil then
             ns.db.bank = true
         end
@@ -126,6 +193,10 @@ events:SetScript("OnEvent", function(self, event, arg, success)
         self:RegisterEvent("BAG_UPDATE_DELAYED")
         self:RegisterEvent("BAG_UPDATE_COOLDOWN")
         self:RegisterEvent("ITEM_DATA_LOAD_RESULT")
+        self:RegisterEvent("PLAYER_LEVEL_UP")
+        self:RegisterEvent("SKILL_LINES_CHANGED")
+        self:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+        self:RegisterEvent("AUCTION_HOUSE_SHOW")
         self:RegisterEvent("AUCTION_HOUSE_CLOSED")
         self:RegisterEvent("BANKFRAME_OPENED")
         self:RegisterEvent("BANKFRAME_CLOSED")
@@ -140,10 +211,12 @@ events:SetScript("OnEvent", function(self, event, arg, success)
         return
     elseif event == "ITEM_DATA_LOAD_RESULT" then
         ns.ItemLoaded(arg, success)
-        if started and success and ns.db.custom[arg] and ns.Selected(arg) then
-            ns.Refresh()
+        if not started or not success then return end
+        if ns.ItemResolved(arg) or (ns.db.custom[arg] and ns.Selected(arg)) then
+            requirementsDirty = true
+        else
+            return
         end
-        return
     elseif event == "PLAYER_LOGIN" then
         start()
         return
@@ -154,11 +227,14 @@ events:SetScript("OnEvent", function(self, event, arg, success)
         return
     end
     if event == "PLAYER_REGEN_DISABLED" then
+        if ns.transfer then ns.StopTransfer("进入战斗") end
         ns.ClosePicker()
     elseif event == "PLAYER_REGEN_ENABLED" then
         ns.StopMove()
+        if layoutDirty then ns.Position() layoutDirty = nil end
     elseif event == "BAG_UPDATE_DELAYED" then
         ns.CheckSharedItems()
+        if ns.transfer then ns.CheckTransfer() end
         if ns.atBank then
             ns.SyncBank()
             bankDirty = false
@@ -167,10 +243,38 @@ events:SetScript("OnEvent", function(self, event, arg, success)
         ns.atBank, bankDirty = true, true
     elseif event == "BANKFRAME_CLOSED" then
         ns.atBank, bankDirty = false, false
+        ns.bankConfirm, ns.bankMessage = nil, nil
+        if ns.transfer then ns.StopTransfer("银行已关闭") end
+        local closing = {}
+        ns.bankSettling = closing
+        ns.CheckSharedItems()
+        C_Timer.After(0.5, function()
+            if ns.bankSettling == closing then
+                ns.CheckSharedItems()
+                ns.bankSettling = nil
+            end
+        end)
+    elseif event == "AUCTION_HOUSE_SHOW" then
+        ns.atAuction = true
+    elseif event == "AUCTION_HOUSE_CLOSED" then
+        ns.atAuction = false
     elseif event == "PLAYERBANKSLOTS_CHANGED" then
         bankDirty = ns.atBank
+        if ns.transfer then ns.CheckTransfer() end
     elseif event == "UI_SCALE_CHANGED" or event == "DISPLAY_SIZE_CHANGED" or event == "PLAYER_ENTERING_WORLD" then
-        ns.Position()
+        if InCombatLockdown() then layoutDirty = true else ns.Position() end
+    end
+    if event == "PLAYER_LEVEL_UP" or event == "SKILL_LINES_CHANGED" or event == "PLAYER_ENTERING_WORLD" then
+        requirementsDirty = true
+        if event == "PLAYER_LEVEL_UP" then
+            C_Timer.After(0.5, function()
+                if ns.level ~= UnitLevel("player") then requirementsDirty = true flush() end
+            end)
+        end
+    elseif event == "ZONE_CHANGED_NEW_AREA" or
+        event == "PLAYER_REGEN_ENABLED" or event == "BANKFRAME_OPENED" or event == "BANKFRAME_CLOSED" or
+        event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_HOUSE_CLOSED" then
+        ns.Visibility()
     end
     if event ~= "BAG_UPDATE_COOLDOWN" then
         rescan = true

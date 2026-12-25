@@ -6,7 +6,7 @@ local teal, grey, gold, white = ns.teal, ns.grey, ns.gold, ns.white
 local cell, inset, titleHeight = ns.cell, ns.inset, ns.titleHeight
 local dark = { 0.01, 0.017, 0.024, 0.85 }
 local place, box, label, button = ns.Place, ns.Box, ns.Label, ns.Button
-local editing
+local editing, config, managing
 
 local function finishGoal()
     if editing then
@@ -40,8 +40,12 @@ function ns.ClosePicker(keepStock)
     end
     if mode then
         ns.Leave()
+        ns.bankConfirm = nil
+        if ns.transfer then ns.StopTransfer("已关闭自检") end
     end
+    if ns.configOpen then ns.settingsButton:UnlockHighlight() end
     mode = nil
+    ns.stockOpen, ns.configOpen = nil, nil
     if panel then
         panel:Hide()
         edit:ClearFocus()
@@ -52,10 +56,12 @@ end
 local function positionSidePanel()
     local w = panel:GetWidth()
     local anchor = ns.titleBar
-    local left = ns.root:GetLeft() * ns.root:GetScale()
+    local left = (ns.root:GetLeft() or 0) * ns.root:GetScale()
     panel:ClearAllPoints()
     panel:SetScale(math.min(UIParent:GetHeight() / 1240, (UIParent:GetWidth() - 20) / w))
-    if left > w * panel:GetScale() + 10 then
+    if mode == "config" and (not ns.root:IsShown() or not ns.body:IsShown()) then
+        panel:SetPoint("CENTER", UIParent, "CENTER")
+    elseif left > w * panel:GetScale() + 10 then
         panel:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -8, 0)
     else
         panel:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 8, 0)
@@ -65,6 +71,8 @@ end
 local function show(which, caption, w, h)
     ns.ClosePicker()
     mode = which
+    ns.stockOpen, ns.configOpen = which == "stock", which == "config"
+    ns.ApplyBackground()
     title:SetText(caption)
     local checking = which == "stock"
     local height = checking and titleHeight or 36
@@ -87,6 +95,7 @@ local function show(which, caption, w, h)
     options:SetShown(which == "choices")
     stock:SetShown(which == "stock")
     about:SetShown(which == "about")
+    config:SetShown(ns.configOpen)
     panel:Show()
 end
 
@@ -95,18 +104,21 @@ local function buildAbout()
     about = CreateFrame("Frame", nil, panel)
     about:SetAllPoints()
     ns.MoveZone(about)
-    label(about, 12, 40, aboutWidth - 24, 24, "按专精检查消耗品效果和背包库存，列出待补物品。", 13, white)
+    label(about, 12, 40, aboutWidth - 24, 24, "点图标直接使用，收起后仍可点战斗用品。", 13, white)
     local tips = {
-        { "方案", "点职业和专精图标切换清单。" },
+        { "方案", "点图标切换职业和专精，按等级和专业筛选。" },
         { "状态", "右下角看库存，绿色倒计时表示效果还在。" },
-        { "使用", "左键使用物品，右键查看替代品或同类物品。" },
+        { "替换", "右键换用或停用合剂，Shift+右键同类置顶。" },
         { "附魔", "左键涂主手，双持时 Shift+左键涂副手。" },
         { "增减", "点分类名添加，悬停图标后点红色减号移除。" },
         { "备货", "点背包设置随身目标，填 0 暂停补货。" },
-        { "银行", "开银行更新库存，先按「取」拿，再按「买」补。" },
+        { "自备", "在「全部」展开自备物品，填目标后才提醒。" },
+        { "银行", "先按需取，再按「买」补。「缺」需自行准备。" },
+        { "存仓", "存多余会保留目标量，悬停可预览明细。" },
         { "购物单", "左键生成 Auctionator 购物单，需自行购买。" },
         { "", "右键选中待买清单，按 Ctrl+C 复制。" },
         { "收放", "点底部箭头，或在脱战后输入 /ygz。" },
+        { "显示", "/ygz hide 隐藏，/ygz 唤回，/ygz config 设置。" },
         { "位置", "脱战后拖标题栏移动，拖右下角缩放。" },
     }
     for i, entry in ipairs(tips) do
@@ -114,7 +126,160 @@ local function buildAbout()
         label(about, 12, y, 44, 21, entry[1], 12, teal)
         label(about, 62, y, aboutWidth - 74, 21, entry[2], 12, white)
     end
-    about.height = 68 + #tips * 21 + 10
+    about.height = 68 + #tips * 21 + 34
+    action(about, aboutWidth - 92, about.height - 32, 80, 26, "显示设置", function()
+        ns.OpenConfig()
+    end, teal, 13)
+end
+
+-- 这两个开关只影响可见性。悬停时读取当前配置，避免改了显示方式还看到旧提示。
+local function temporaryHint()
+    local db = ns.db
+    if db.userHidden then return "已手动隐藏，先点「显示面板」才能临时显示。" end
+    local maxOnly = db.maxOnly
+    if maxOnly == nil then maxOnly = ns.account.maxOnly end
+    if maxOnly and ns.levelKeys then return "当前为「仅满级」，本角色未满级，无法临时显示。" end
+    if db.scene == "manual" then return "当前为「手动」，开启后无需输入 /ygz。" end
+    if db.scene == "raid" then return "当前为「仅团本」，开启后在团本外也能临时显示。" end
+    return "当前为「常显」，开关效果相同。"
+end
+
+local function configHint(control, name, lines, extra)
+    control:SetScript("OnEnter", function(self)
+        -- 提示放在面板外侧，避免遮住同一行的选项。
+        local right = ((panel:GetLeft() or 0) + panel:GetWidth() / 2) * panel:GetScale() < UIParent:GetWidth() / 2
+        GameTooltip:SetOwner(self, "ANCHOR_NONE")
+        GameTooltip:ClearAllPoints()
+        GameTooltip:SetPoint(right and "LEFT" or "RIGHT", panel, right and "RIGHT" or "LEFT", right and 6 or -6, 0)
+        GameTooltip:SetText(name, unpack(teal))
+        for _, s in ipairs(lines) do GameTooltip:AddLine(s, 1, 1, 1, false) end
+        if extra then GameTooltip:AddLine(extra(), 1, 0.82, 0.29, false) end
+        GameTooltip:Show()
+    end)
+    control:SetScript("OnLeave", ns.Leave)
+end
+
+local function configLabel(y, name, lines, extra)
+    local area = button(config, 12, y, 105, 30)
+    local caption = label(area, 0, 0, 105, 30, name, 12, white)
+    configHint(area, name, lines, extra)
+    area:HookScript("OnEnter", function() caption:SetTextColor(unpack(teal)) end)
+    area:HookScript("OnLeave", function() caption:SetTextColor(unpack(white)) end)
+end
+
+local function buildConfig()
+    config = CreateFrame("Frame", nil, panel)
+    config:SetAllPoints()
+    local fields = {}
+    local function group(y, name, owner, key, values, fallback, lines, extra)
+        configLabel(y, name, lines, extra)
+        local w = math.floor(222 / #values)
+        for i, option in ipairs(values) do
+            local b = action(config, 117 + (i - 1) * w, y, w, 30, option[1], function()
+                ns.Leave()
+                owner[key] = option[2]
+                ns.forceShow = nil
+                ns.Visibility()
+                config.update()
+            end, grey, 12)
+            configHint(b, name, lines, extra)
+            b.mark = box(b, w / 2 - 12, 27, 24, 1, teal)
+            fields[#fields + 1] = function()
+                local v = owner[key]
+                if v == nil then v = fallback end
+                local chosen = v == option[2]
+                b.mark:SetShown(chosen)
+                b.text:SetTextColor(unpack(chosen and teal or grey))
+            end
+        end
+    end
+    local yesNo = { { "开", true }, { "关", false } }
+    group(42, "显示方式", ns.db, "scene",
+        { { "常显", "always" }, { "仅团本", "raid" }, { "手动", "manual" } }, "always", {
+            "「常显」在所有场景显示主面板。",
+            "「仅团本」进入团队副本时自动显示。",
+            "「手动」可在脱战后输入 /ygz 唤回。",
+            "切换场景不会改变面板的收起或展开状态。",
+        })
+    group(74, "账号默认", ns.account, "maxOnly", { { "仅满级", true }, { "不限等级", false } }, false, {
+        "影响本账号选择「跟随账号」的角色。",
+        "「仅满级」让未满级角色不再自动显示面板。",
+        "「不限等级」让练级角色也能按显示方式显示。",
+    })
+    group(106, "当前角色", ns.db, "maxOnly",
+        { { "跟随账号" }, { "仅满级", true }, { "不限等级", false } }, nil, {
+            "「跟随账号」采用上方的账号默认值。",
+            "另选等级限制只影响当前角色。",
+            "选「不限等级」后，练级角色也按显示方式显示。",
+        }, function() return ns.account.maxOnly and "账号默认仅满级。" or "账号默认不限等级。" end)
+    group(138, "银行临时显示", ns.db, "showBank", yesNo, false, {
+        "开启后，打开银行会临时显示主面板。",
+        "关闭银行后，恢复原来的显示方式。",
+        "不影响库存统计，也不会自动存取。",
+    }, temporaryHint)
+    group(170, "拍卖行临时显示", ns.db, "showAuction", yesNo, false, {
+        "开启后，打开拍卖行会临时显示主面板。",
+        "关闭拍卖行后，恢复原来的显示方式。",
+        "不会自动生成购物单或购买物品。",
+    }, temporaryHint)
+    local opacityHelp = {
+        "输入 0 到 100，默认 97。加减键每次调整 5%。",
+        "数值越低，主面板和备货自检的背景越透明。",
+        "图标、数量和倒计时保持不变。",
+    }
+    configLabel(202, "背景不透明度", opacityHelp)
+    local opacity = input(config, 195, 205, 55, 24)
+    ns.SetFont(opacity, 12)
+    opacity:SetNumeric(true)
+    opacity:SetMaxLetters(3)
+    opacity:SetJustifyH("CENTER")
+    label(config, 252, 202, 18, 30, "%", 12, grey)
+    local function adjust(value)
+        ns.db.opacity = math.min(100, math.max(0, value or ns.db.opacity or 97))
+        opacity:SetText(ns.db.opacity)
+        ns.ApplyBackground()
+    end
+    opacity:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
+    opacity:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    opacity:SetScript("OnEscapePressed", function(self) self:SetText(ns.db.opacity or 97) self:ClearFocus() end)
+    opacity:SetScript("OnEditFocusLost", function(self) adjust(tonumber(self:GetText())) end)
+    configHint(opacity, "背景不透明度", opacityHelp)
+    for i, sign in ipairs({ "−", "+" }) do
+        local delta = i == 1 and -5 or 5
+        local adjustButton = action(config, i == 1 and 151 or 274, 202, 32, 30, sign, function()
+            opacity:ClearFocus()
+            adjust((ns.db.opacity or 97) + delta)
+        end, teal, 14)
+        configHint(adjustButton, "背景不透明度", opacityHelp)
+    end
+    config.switch = action(config, 215, 242, 124, 28, "", function()
+        if not ns.Editable() then return end
+        ns.Leave()
+        if ns.root:IsShown() then
+            ns.db.userHidden, ns.forceShow = true, nil
+        else
+            ns.db.userHidden, ns.forceShow = nil, true
+        end
+        ns.Visibility()
+        config.update()
+    end, teal, 12)
+    configHint(config.switch, "主面板", {
+        "隐藏后，进入团本、银行或拍卖行都不会自动显示。",
+        "点击「显示面板」或脱战后输入 /ygz 可唤回。",
+    })
+    label(config, 12, 242, 200, 28, "脱战后输入 /ygz 唤回", 12, grey)
+    function config.update()
+        for _, refresh in ipairs(fields) do refresh() end
+        opacity:SetText(ns.db.opacity or 97)
+        config.switch.text:SetText(ns.root:IsShown() and "隐藏面板" or "显示面板")
+    end
+end
+
+function ns.OpenConfig()
+    if mode == "config" then return ns.ClosePicker() end
+    show("config", "显示设置", aboutWidth, 278)
+    ns.settingsButton:LockHighlight()
+    config.update()
 end
 
 function ns.OpenAbout()
@@ -127,7 +292,9 @@ end
 local function changeItem(id)
     if ns.Editable() then
         ns.Leave()
-        if ns.Selected(id) then
+        if ns.plan.pausedFlask == id then
+            ns.plan.pausedFlask = nil
+        elseif ns.Selected(id) then
             ns.Remove(id)
         else
             ns.Add(id)
@@ -163,7 +330,9 @@ local function gridEnter(self)
         GameTooltip:SetText(self.class[2])
     else
         ns.Tooltip(self, self.id)
-        GameTooltip:AddLine(ns.Selected(self.id) and "从清单移除" or "加入清单", 0, 0.9, 1)
+        local hint = ns.Selected(self.id) and "从清单移除" or "加入清单"
+        if ns.plan.pausedFlask == self.id then hint = "恢复合剂 · 目标 " .. ns.Goal(self.id) end
+        GameTooltip:AddLine(hint, 0, 0.9, 1)
     end
     GameTooltip:Show()
 end
@@ -192,7 +361,7 @@ local function drawGrid(data, columns, classes)
             b.count:SetText("")
         else
             b.icon:SetTexture(ns.ItemIcon(entry))
-            b.mark:SetShown(ns.Selected(entry) == true)
+            b.mark:SetShown(ns.Selected(entry) == true and ns.plan.pausedFlask ~= entry)
             local count = ns.Bags(entry)
             b.count:SetText(count > 0 and count or "")
         end
@@ -203,6 +372,7 @@ local function drawGrid(data, columns, classes)
     grid.caption:SetShown(not classes)
     grid.add:SetShown(not classes)
     tip:SetShown(not classes)
+    grid.restore:SetShown(not classes and category == 1 and ns.plan.pausedFlask ~= nil)
 end
 
 function ns.OpenClasses()
@@ -220,7 +390,7 @@ function ns.OpenCatalog(cat)
     category = cat
     local ids, rank = {}, {}
     for id, data in pairs(ns.items) do
-        if data[3] == cat and not ns.variantParent[id] then
+        if data[3] == cat and not ns.variantParent[id] and ns.Eligible(id) and ns.Suggested(id) then
             ids[#ids + 1] = id
             local order = ns.Selected(id) and 0 or (ns.FindGroup(id) and 2 or 4)
             rank[id] = order + (ns.Bags(id) > 0 and 0 or 1)
@@ -267,6 +437,10 @@ local function addCustom()
         local _, spell = C_Item.GetItemSpell(id)
         ns.db.custom[id] = { name, texture, category, 1, (category ~= 5 and spell) or 0, 0 }
     end
+    if not ns.Eligible(id) then
+        tip:SetText(ns.RequirementHint(id))
+        return
+    end
     if ns.Selected(id) then
         tip:SetText("已在清单中")
         return
@@ -275,14 +449,40 @@ local function addCustom()
 end
 
 function ns.OpenChoices(id)
-    if ns.Record(id)[3] == 5 then
+    local group = ns.FindGroup(id)
+    if ns.Record(id)[3] == 5 and not (group and group.levelKey) then
         return ns.OpenCatalog(5)
     end
-    local group = ns.FindGroup(id)
-    if not group or group[2] == "all" or #group <= 3 then
+    local flask = ns.Record(id)[3] == 1
+    if flask and not group then
+        group = { "合剂", "one", { id } }
+        for _, candidate in ipairs(ns.profile) do
+            if candidate[1] == "合剂" then
+                for i = 3, #candidate do group[#group + 1] = candidate[i] end
+            end
+        end
+    end
+    if group then
+        local filtered = { group[1], group[2], levelKey = group.levelKey, original = group }
+        for n = 3, #group do
+            local usable = true
+            for _, key in ipairs(group[n]) do
+                if not ns.Eligible(key) then usable = false end
+            end
+            if usable then filtered[#filtered + 1] = group[n] end
+        end
+        group = filtered
+    end
+    if not flask and (not group or group[2] == "all" or #group <= 3) then
         return ns.OpenCatalog(ns.Record(id)[3])
     end
-    show("choices", group[1], 418, 48 + 51 * (#group - 2))
+    local h = 48 + 51 * (#group - 2)
+    local compact = group.levelKey
+    local caption = (compact or ns.Record(id)[3] == 2) and group[1] or (group[1] .. "  ·  " .. ns.Record(id)[1])
+    show("choices", caption, compact and 262 or 418, h + (flask and 30 or 0))
+    options.pause:SetShown(flask)
+    options.pause.id = id
+    place(options.pause, 315, h - 5)
     for _, b in ipairs(choices) do
         b:Hide()
     end
@@ -307,15 +507,24 @@ function ns.OpenChoices(id)
             choices[i] = b
         end
         local choice = group[i]
-        local names, counts, ids, selected = {}, {}, {}, true
+        local names, counts, ids, selected, cost = {}, {}, {}, true, 0
         for _, key in ipairs(choice) do
             local real = ns.Carried(key)
             names[#names + 1] = ns.Record(real)[1]
-            counts[#counts + 1] = ns.Bags(real)
+            counts[#counts + 1] = ns.Status(key, real).total
+            local price = ns.CanBuy(key) and ns.AuctionPrice(key)
+            cost = cost and price and cost + price
             ids[#ids + 1] = real
             selected = selected and ns.Selected(key)
         end
-        b.group, b.choice = group, choice
+        b.group, b.choice = group.original, choice
+        b:SetWidth(compact and 250 or 406)
+        local start = ids[2] and 92 or 53
+        place(b.name, start, 1, b:GetWidth() - start - 58, 24)
+        place(b.detail, start, 24, b:GetWidth() - start - 5, 22)
+        place(b.pick, b:GetWidth() - 52, compact and 11 or 1, 43, 23)
+        ns.SetFont(b.name, compact and 12 or 14)
+        ns.SetFont(b.detail, compact and 10 or 12)
         b.first = ids[1]
         b.icon:SetTexture(ns.ItemIcon(ids[1]))
         b.icon2:SetShown(ids[2] ~= nil)
@@ -323,8 +532,10 @@ function ns.OpenChoices(id)
             b.icon2:SetTexture(ns.ItemIcon(ids[2]))
         end
         b.name:SetText(table.concat(names, " + "))
-        b.detail:SetText("背包 " .. table.concat(counts, " / "))
-        b.pick:SetText(selected and "已选" or "换用")
+        local unit = cost and ("     " .. ns.Coins(cost)) or ""
+        local level = compact and ((ns.Minimum(ids[1]) or 0) .. "级    ") or ""
+        b.detail:SetText(level .. "背包 " .. table.concat(counts, " / ") .. unit)
+        b.pick:SetText(selected and "当前" or "换用")
         b.pick:SetTextColor(unpack(selected and teal or white))
         b:Show()
     end
@@ -391,16 +602,19 @@ local function itemHint(self)
         return
     end
     ns.Tooltip(self, st.id)
-    local state = ns.statusNames[st.state]
+    local state = ns.statusNames[st.spare and ns.State(st.total) or st.state]
     if st.active then
         state = state .. "  " .. ns.TimeLeft(st.active)
     elseif st.state ~= "unknown" and ns.Record(st.id)[3] ~= 5 then
         state = "未生效"
     end
     GameTooltip:AddLine(state, 0.7, 0.9, 1)
-    if st.total ~= st.count then
+    if st.spare then
+        GameTooltip:AddLine("快捷栏使用" .. ns.Record(st.actual)[1] .. " × " .. st.count, unpack(teal))
+    elseif st.total ~= st.count then
         GameTooltip:AddLine("同类合计 " .. st.total, 0.8, 0.85, 0.9)
     end
+    if st.unsynced then GameTooltip:AddLine("银行未同步，当前按背包估算", unpack(gold)) end
     GameTooltip:Show()
 end
 
@@ -418,6 +632,28 @@ local function newRow()
     row.goal = goalInput(row)
     row.take = label(row, 0, 0, needWidth, cell, "", 10, teal, "CENTER", true)
     row.need = label(row, 0, 0, needWidth, cell, "", 10, gold, "CENTER", true)
+    row.action = button(row, 0, 0, needWidth, cell, function()
+        local id = row.st and row.st.id
+        finishGoal()
+        if id and row.st and row.st.id == id and row.st.take > 0 and ns.BankReady() then
+            ns.Leave()
+            ns.StartTransfer(false, id)
+        end
+    end)
+    row.action:SetScript("OnEnter", function(self)
+        local st = row.st
+        if not st then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(ns.Record(st.id)[1], unpack(white))
+        if st.take > 0 then
+            GameTooltip:AddLine(ns.BankReady() and "点击取一笔" or "打开角色银行可取", unpack(teal))
+        end
+        if st.selfNeed > 0 then GameTooltip:AddLine("无法拍卖，需自行准备 " .. st.selfNeed .. " 件", 1, 0.68, 0.47) end
+        if st.deficit > 0 then GameTooltip:AddLine("购物单只包含待买数量", unpack(gold)) end
+        if st.unsynced then GameTooltip:AddLine("银行未同步，当前按背包估算", unpack(gold)) end
+        GameTooltip:Show()
+    end)
+    row.action:SetScript("OnLeave", ns.Leave)
     row.minus = action(row, 0, 0, 13, cell, "−", function()
         changeGoal(row, -1)
     end, grey, 12)
@@ -508,11 +744,15 @@ function ns.PositionStock()
         place(row.minus, 121 + extra, 0)
         place(row.goal, 134 + extra, 5)
         place(row.plus, 164 + extra, 0)
+        place(row.action, width - needWidth, 0)
     end
     ns.FitItemIcons(rows, scale)
     local y = height - bottom
     place(stock.estimate, 7, y)
     place(stock.total, stockWidth - 107, y)
+    stock.footerY = y
+    place(stock.withdraw, stockWidth - 240, y)
+    place(stock.deposit, stockWidth - 176, y)
     place(stock.empty, 0, headerTop, stockWidth, cell)
     place(stock.copyHint, 8, y + footer)
     place(copy, 92, y + footer, stockWidth - 100, 20)
@@ -520,6 +760,11 @@ function ns.PositionStock()
 end
 
 local function displayRow(row, st, quote)
+    local previous = row.st
+    if previous and GameTooltip:IsOwned(row.action) and (previous.id ~= st.id or previous.take ~= st.take
+        or previous.selfNeed ~= st.selfNeed or previous.deficit ~= st.deficit or previous.unsynced ~= st.unsynced) then
+        ns.Leave()
+    end
     row.st = st
     row.icon:SetTexture(ns.ItemIcon(st.id))
     row.count:SetText(st.total)
@@ -539,21 +784,30 @@ local function displayRow(row, st, quote)
         row.goal:ClearFocus()
         row.goal:SetText(st.goal)
     end
-    local both = st.take > 0 and st.deficit > 0
+    local both = st.take > 0 and st.needed > st.take
     if row.split ~= both or row.columnWidth ~= row:GetWidth() then
         row.split, row.columnWidth = both, row:GetWidth()
         local x = row.columnWidth - needWidth
         place(row.take, x, 0, needWidth, both and 15 or cell)
         place(row.need, x, both and 15 or 0, needWidth, both and 16 or cell)
+        row.action:SetHeight(both and 15 or cell)
     end
-    local small = st.take >= 1000 or st.deficit >= 1000
+    local small = st.take >= 1000 or st.deficit >= 1000 or st.selfNeed >= 1000
     if row.small ~= small then
         ns.SetFont(row.take, small and 9 or 10, true)
         ns.SetFont(row.need, small and 9 or 10, true)
         row.small = small
     end
     row.take:SetText(st.take > 0 and ("取 " .. st.take) or "")
-    row.need:SetText(st.deficit > 0 and ("买 " .. st.deficit) or "")
+    row.action:SetShown(st.needed > 0)
+    row.need:SetTextColor(unpack(st.selfNeed > 0 and { 1, 0.67, 0.47 } or gold))
+    if st.unknownBind and st.needed > st.take then
+        row.need:SetText("待确认")
+    elseif st.selfNeed > 0 then
+        row.need:SetText("缺 " .. st.selfNeed)
+    else
+        row.need:SetText(st.deficit > 0 and ("买 " .. st.deficit) or "")
+    end
     if row.quote ~= quote then
         row.quote = quote
         row.price:SetText(quote)
@@ -580,9 +834,12 @@ function ns.RefreshPicker()
         return
     end
     local visible, purchases = {}, {}
-    local needed, withdrawals = 0, 0
+    local needed, withdrawals, selfCount, hasSelf, stale = 0, 0, 0, false, false
+    local rowsToBuy, blocked = ns.Purchases()
     for _, st in ipairs(ns.list) do
-        if st.canBuy and (not onlyMissing or st.needed > 0) then
+        if st.canBuy == false then hasSelf = true end
+        if st.unsynced and st.goal > 0 then stale = true end
+        if (st.canBuy ~= false or st.goal > 0 or managing) and (not onlyMissing or st.needed > 0) then
             visible[#visible + 1] = st
         end
     end
@@ -593,7 +850,7 @@ function ns.RefreshPicker()
     end
     local total, missing = 0, 0
     for i, st in ipairs(visible) do
-        local quote, price = ns.Price(st.id, true)
+        local quote = st.canBuy and ns.Price(st.id, true) or (st.unknownBind and "待确认" or "自备")
         displayRow(rows[i], st, quote)
         if st.needed > 0 then
             needed = needed + 1
@@ -601,18 +858,20 @@ function ns.RefreshPicker()
         if st.take > 0 then
             withdrawals = withdrawals + 1
         end
-        if st.deficit > 0 then
-            purchases[#purchases + 1] = ns.Record(st.id)[1] .. " ×" .. st.deficit
-            if price then
-                total = total + price * st.deficit
-            else
-                missing = missing + 1
-            end
+        if st.selfNeed > 0 then selfCount = selfCount + 1 end
+    end
+    for _, st in ipairs(rowsToBuy) do
+        local price = ns.AuctionPrice(st.id)
+        purchases[#purchases + 1] = ns.Record(st.id)[1] .. " ×" .. st.deficit
+        if price then
+            total = total + price * st.deficit
+        else
+            missing = missing + 1
         end
     end
     for i = #visible + 1, #rows do
         local row = rows[i]
-        if GameTooltip:IsOwned(row.hover) then
+        if GameTooltip:IsOwned(row.hover) or GameTooltip:IsOwned(row.action) then
             ns.Leave()
         end
         if editing == row.goal then
@@ -628,21 +887,51 @@ function ns.RefreshPicker()
     end
     stock.amount:SetText(amount)
     stock.unpriced, stock.withdrawals, stock.purchases = missing, withdrawals, #purchases
-    stock.profile:SetText(ns.class[2] .. " · " .. ns.spec[2])
+    stock.selfCount = selfCount
+    local level = ns.levelKeys and ("   " .. ns.level .. "级") or ""
+    stock.profile:SetText(ns.class[2] .. " · " .. ns.spec[2] .. level)
     stock.total:SetText(needed > 0 and ("待补 " .. needed .. " 项") or "已备齐")
     stock.total:SetTextColor(unpack(needed > 0 and gold or teal))
     filter.text:SetTextColor(unpack(onlyMissing and teal or white))
     stock.all.text:SetTextColor(unpack(onlyMissing and white or teal))
     filter.mark:SetShown(onlyMissing)
     stock.all.mark:SetShown(not onlyMissing)
-    local source = ns.atBank and "已计入银行" or "含银行记录"
-    bank.text:SetText(not ns.db.bank and "仅算背包" or (showBank and source or "银行未同步"))
+    local source = ns.BankAccess() and "已计入银行" or "含银行记录"
+    bank.stale = stale
+    bank.text:SetText(not ns.db.bank and "仅算背包" or (showBank and not stale and source or "银行未同步"))
     bank.text:SetTextColor(unpack(ns.db.bank and showBank and teal or grey))
     stock.empty:SetShown(#visible == 0)
-    stock.empty:SetText(onlyMissing and "已备齐" or "没有可购买的消耗品")
+    stock.empty:SetText(onlyMissing and "已备齐" or "暂无备货物品")
+    local canMove = ns.BankReady()
+    local job = ns.transfer
+    local note = ns.bankMessage
+    stock.manage:SetShown(not onlyMissing and hasSelf and not note and not job)
+    stock.manage.text:SetText(managing and "收起自备物品" or "管理自备物品")
+    place(stock.manage, canMove and stockWidth - 337 or stockWidth / 2 - 36, stock.footerY)
+    stock.message:SetShown(note ~= nil)
+    stock.message:SetText(note or "")
+    -- 短提示放在金额和操作之间。长提示临时借用金额区，保留原位按钮供再次确认。
+    local space = stockWidth - (canMove and 435 or 300)
+    local wide = note and stock.message:GetUnboundedStringWidth() > space
+    stock.estimate:SetShown(not wide)
+    if note then place(stock.message, wide and 7 or 190, stock.footerY, wide and (space + 183) or space, footer) end
+    stock.withdraw:SetShown(canMove and ns.db.bank and
+        ((job and not job.deposit) or (not job and (withdrawals > 0 or editing ~= nil))))
+    stock.deposit:SetShown(canMove and (not job or job.deposit))
+    if job then
+        local progress = job.done .. "/" .. job.total .. " 停止"
+        local actionButton = job.deposit and stock.deposit or stock.withdraw
+        actionButton.text:SetText(progress)
+        ns.SetFont(actionButton.text, #progress > 13 and 8 or 9, true)
+    else
+        stock.withdraw.text:SetText("按需取")
+        stock.deposit.text:SetText("存多余")
+        ns.SetFont(stock.withdraw.text, 10, true)
+        ns.SetFont(stock.deposit.text, 10, true)
+    end
     stock.copyHint:SetShown(copying)
     if copying then
-        local text = #purchases > 0 and table.concat(purchases, "，") or "无需购买"
+        local text = blocked or table.concat(purchases, "，")
         if copy:GetText() ~= text then
             copy:SetText(text)
             copy:HighlightText()
@@ -651,9 +940,11 @@ function ns.RefreshPicker()
 end
 
 function ns.OpenStock()
+    if not ns.Editable() then return end
     if mode == "stock" then
         return ns.ClosePicker()
     end
+    managing, ns.bankMessage = false, nil
     show("stock", "备货自检", stockWidth, rowsTop + cell + footer)
     copy:Hide()
     ns.RefreshPicker()
@@ -661,6 +952,13 @@ end
 
 local function shopClick(_, mouse)
     finishGoal()
+    if ns.transfer then return end
+    ns.Refresh()
+    local _, blocked = ns.Purchases()
+    if blocked then
+        print("|cff00e4f4药罐子|r " .. blocked .. (ns.plan.shopping and "。原购物单未更新" or ""))
+        return
+    end
     if mouse == "RightButton" then
         copy:Show()
         ns.RefreshPicker()
@@ -668,7 +966,6 @@ local function shopClick(_, mouse)
         copy:HighlightText()
     elseif ns.Editable() then
         copy:ClearFocus()
-        ns.Refresh()
         local ok, message = pcall(ns.CreateShoppingList)
         print("|cff00e4f4药罐子|r " .. (ok and message or "购物单生成失败，请检查 Auctionator。右键可复制待买清单。"))
     end
@@ -694,7 +991,44 @@ local function shopHint(self)
         GameTooltip:AddLine("Auctionator 未就绪，暂时无法生成购物单。", 1, 0.83, 0.4)
     end
     GameTooltip:AddLine("|cff00e4f4右键|r　选中待买清单，按 Ctrl+C 复制", 1, 1, 1)
+    local _, blocked = ns.Purchases()
+    if blocked then GameTooltip:AddLine(blocked, unpack(gold)) end
     GameTooltip:Show()
+end
+
+local function bankButton(deposit)
+    local caption = deposit and "存多余" or "按需取"
+    local b = action(stock, 0, 0, 56, footer, caption, function()
+        finishGoal()
+        ns.Leave()
+        ns.StartTransfer(deposit)
+    end, teal, 10)
+    b:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(caption .. "  ·  " .. ns.class[2] .. " " .. ns.spec[2], unpack(teal))
+        if ns.transfer then
+            GameTooltip:AddLine("点击停止后续操作", unpack(white))
+        else
+            local job, why = ns.BankPreview(deposit)
+            if job and #job.steps > 0 then
+                if deposit then GameTooltip:AddLine("存入 / 保留", unpack(grey)) end
+                for i, entry in ipairs(job.items) do
+                    if i > 5 then break end
+                    local count = tostring(entry.count)
+                    if deposit then count = count .. " / " .. entry.remaining end
+                    GameTooltip:AddDoubleLine(ns.Record(entry.id)[1], count, 1, 1, 1, 1, 1, 1)
+                end
+                local more = #job.items > 5 and "…  " or ""
+                GameTooltip:AddLine(more .. "共 " .. #job.items .. " 种 · " .. job.total .. " 件", unpack(gold))
+                if job.reason then GameTooltip:AddLine(job.reason, unpack(gold)) end
+            else
+                GameTooltip:AddLine(why or "暂不可用", unpack(grey))
+            end
+        end
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", ns.Leave)
+    return b
 end
 
 local function buildStock()
@@ -714,6 +1048,8 @@ local function buildStock()
     filter.mark = box(filter, 8, titleHeight - 1, 34, 1, teal, "ARTWORK")
     bank = action(stock, 0, 0, 66, titleHeight, "", function()
         finishGoal()
+        ns.bankConfirm, ns.bankMessage = nil, nil
+        if ns.transfer then ns.StopTransfer("统计方式已更改") end
         ns.db.bank = not ns.db.bank
         ns.Refresh()
         ns.Leave()
@@ -723,10 +1059,13 @@ local function buildStock()
         GameTooltip:SetText("角色银行", unpack(teal))
         if not ns.db.bankCounts then
             GameTooltip:AddLine("请先打开角色银行同步库存。目前只按背包计算。", 1, 0.8, 0.4)
+        elseif bank.stale then
+            GameTooltip:AddLine("有物品缺少银行记录，打开角色银行后再生成购物单。", 1, 0.8, 0.4)
         elseif not ns.atBank then
-            GameTooltip:AddLine("使用上次打开银行时的库存。再次打开银行即可更新。", 1, 1, 1)
+            local stamp = ns.db.bankTime and date("%m-%d %H:%M", ns.db.bankTime) or ""
+            GameTooltip:AddLine("上次同步 " .. stamp .. "，打开银行可更新。", 1, 1, 1)
         end
-        GameTooltip:AddLine("按背包缺口先取后买。取物和购买均需手动操作。", 1, 1, 1)
+        GameTooltip:AddLine("先从银行取，剩余再买或自备。", 1, 1, 1)
         GameTooltip:AddLine(ns.db.bank and "点击改为只算背包" or "点击计入银行", unpack(teal))
         GameTooltip:Show()
     end)
@@ -736,14 +1075,23 @@ local function buildStock()
     shop:SetScript("OnEnter", shopHint)
     shop:SetScript("OnLeave", ns.Leave)
     stock.empty = label(stock, 0, headerTop, stockWidth, cell, "已备齐", 11, grey, "CENTER")
-    stock.estimate = place(CreateFrame("Frame", nil, stock), 0, 0, 272, footer)
+    stock.manage = action(stock, 0, 0, 72, footer, "管理自备物品", function()
+        finishGoal()
+        managing = not managing
+        ns.RefreshPicker()
+    end, teal, 10)
+    ns.Hint(stock.manage, "自备物品", "输入目标数量即可跟踪，填 0 暂停。不加入购物单。")
+    stock.withdraw, stock.deposit = bankButton(false), bankButton(true)
+    stock.message = label(stock, 0, 0, 240, footer, "", 10, muted, "CENTER")
+    stock.estimate = place(CreateFrame("Frame", nil, stock), 0, 0, 182, footer)
     ns.MoveZone(stock.estimate)
     label(stock.estimate, 0, 0, 62, footer, "预计补货金额", 10, white, "LEFT", true)
-    stock.amount = label(stock.estimate, 62, 0, 210, footer, "", 11, white, "LEFT", true)
+    stock.amount = label(stock.estimate, 62, 0, 120, footer, "", 11, white, "LEFT", true)
     stock.estimate:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:SetText("预计补货金额", unpack(teal))
         GameTooltip:AddLine("待取 " .. stock.withdrawals .. " 项，待买 " .. stock.purchases .. " 项", 1, 1, 1)
+        if stock.selfCount > 0 then GameTooltip:AddLine("需自备 " .. stock.selfCount .. " 项", 1, 0.67, 0.47) end
         GameTooltip:AddLine("只计算待买数量 × 拍卖单价", 1, 1, 1)
         if stock.unpriced > 0 then
             GameTooltip:AddLine(stock.unpriced .. " 项暂无报价，未计入", 1, 0.78, 0.32)
@@ -767,7 +1115,9 @@ function ns.BuildPicker()
     panel:SetClampedToScreen(true)
     panel:EnableMouse(true)
     panel:SetSize(368, 220)
-    box(panel, 0, 0, 368, 220, ns.dim):SetAllPoints()
+    local backdrop = box(panel, 0, 0, 368, 220, ns.dim)
+    backdrop.side = true
+    backdrop:SetAllPoints()
     bar = box(panel, 10, 35, 348, 1, ns.line)
     bar:SetPoint("TOPRIGHT", -10, -35)
     title = label(panel, 12, 0, 310, 36, "", 15, white)
@@ -780,12 +1130,23 @@ function ns.BuildPicker()
     grid:SetAllPoints()
     options = CreateFrame("Frame", nil, panel)
     options:SetAllPoints()
+    options.pause = action(options, 0, 0, 90, 28, "停用合剂", function(self)
+        if ns.Editable() then
+            ns.plan.pausedFlask = self.id
+            ns.Rebuild()
+        end
+    end, teal, 13)
+    ns.Hint(options.pause, "暂停使用与备货", "保留原目标。点「合剂」可恢复，已生效的合剂照常估值。")
+    grid.restore = action(grid, 251, 0, 78, 35, "恢复合剂", function()
+        if ns.plan.pausedFlask then changeItem(ns.plan.pausedFlask) end
+    end, teal, 12)
     stock = CreateFrame("Frame", nil, panel)
     stock:SetAllPoints()
     grid.caption = label(grid, 10, 0, 52, 28, "物品 ID", 12, grey)
     edit = input(grid, 63, 0, 92, 28)
     edit:SetNumeric(true)
     edit:SetMaxLetters(7)
+    edit:SetScript("OnTextChanged", function() tip:SetText("") end)
     edit:SetScript("OnEnterPressed", addCustom)
     edit:SetScript("OnReceiveDrag", function(self)
         local what, id = GetCursorInfo()
@@ -797,6 +1158,7 @@ function ns.BuildPicker()
     grid.add = action(grid, 106, 0, 48, 28, "加入", addCustom)
     tip = label(grid, 207, 0, 150, 28, "", 12, gold)
     buildAbout()
+    buildConfig()
     buildStock()
     ns.ClosePicker()
 end
